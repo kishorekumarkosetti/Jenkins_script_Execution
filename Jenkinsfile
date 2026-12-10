@@ -1,22 +1,16 @@
 pipeline {
-    // Official Playwright image: Python + Chromium/Firefox/WebKit + all OS deps preinstalled.
-    // Keep this tag in sync with the playwright version in requirements.txt.
-    agent {
-        docker {
-            image 'mcr.microsoft.com/playwright/python:v1.49.1-noble'
-            args  '--ipc=host -u root'   // --ipc=host avoids Chromium crashes from small /dev/shm
-        }
-    }
+    // Runs directly on the Jenkins machine (no Docker needed).
+    // Requires Python 3.9+ installed on that machine and on PATH.
+    agent any
 
     options {
         timestamps()
-        timeout(time: 20, unit: 'MINUTES')
+        timeout(time: 30, unit: 'MINUTES')
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
     parameters {
         choice(name: 'BROWSER', choices: ['chromium', 'firefox', 'webkit'], description: 'Browser to run tests on')
-        booleanParam(name: 'HEADED', defaultValue: false, description: 'Run headed (needs a display; leave off in CI)')
     }
 
     environment {
@@ -25,38 +19,46 @@ pipeline {
     }
 
     stages {
-        stage('Checkout') {
-            steps {
-                checkout scm
-            }
-        }
-
         stage('Install dependencies') {
             steps {
-                sh '''
-                    python -m venv .venv
-                    . .venv/bin/activate
-                    pip install -r requirements.txt
-                '''
+                script {
+                    if (isUnix()) {
+                        sh """
+                            python3 -m venv .venv
+                            . .venv/bin/activate
+                            pip install -r requirements.txt
+                            playwright install --with-deps ${params.BROWSER}
+                        """
+                    } else {
+                        bat """
+                            python -m venv .venv
+                            call .venv\\Scripts\\activate.bat
+                            pip install -r requirements.txt
+                            playwright install ${params.BROWSER}
+                        """
+                    }
+                }
             }
         }
 
         stage('Run Playwright tests') {
             steps {
                 script {
-                    def headedFlag = params.HEADED ? '--headed' : ''
-                    sh """
-                        . .venv/bin/activate
-                        mkdir -p reports
-                        pytest tests/ \\
-                            --browser ${params.BROWSER} ${headedFlag} \\
-                            --tracing retain-on-failure \\
-                            --screenshot only-on-failure \\
-                            --video retain-on-failure \\
-                            --output test-results \\
-                            --junitxml=reports/junit.xml \\
-                            -v
-                    """
+                    def pytestArgs = "tests --browser ${params.BROWSER} " +
+                                     "--tracing retain-on-failure --screenshot only-on-failure " +
+                                     "--video retain-on-failure --output test-results " +
+                                     "--junitxml=reports/junit.xml -v"
+                    if (isUnix()) {
+                        sh """
+                            . .venv/bin/activate
+                            pytest ${pytestArgs}
+                        """
+                    } else {
+                        bat """
+                            call .venv\\Scripts\\activate.bat
+                            pytest ${pytestArgs}
+                        """
+                    }
                 }
             }
         }
@@ -66,9 +68,6 @@ pipeline {
         always {
             junit allowEmptyResults: true, testResults: 'reports/junit.xml'
             archiveArtifacts artifacts: 'test-results/**', allowEmptyArchive: true
-        }
-        cleanup {
-            cleanWs()
         }
     }
 }
